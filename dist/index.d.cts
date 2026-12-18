@@ -81,6 +81,11 @@ declare function getRelatedWords(word: string, limit?: number): DictEntry[];
  * Search dictionary by Chinese or English query.
  */
 declare function searchDictionary(query: string, limit?: number): DictEntry[];
+/**
+ * Search by pinyin, in any of the forms described above. Whole-word matches
+ * come first, then words the query is the start of ("zhongg" → 中国).
+ */
+declare function searchPinyin(query: string, limit?: number): DictEntry[];
 
 /**
  * HSK 3.0 level index. Data shape is the output of `zhongwen-build-hsk`:
@@ -199,4 +204,4 @@ declare function applyRating(card: CardState, rating: 1 | 2 | 3 | 4, now?: numbe
 /** Human label for the interval a rating would produce, e.g. "10m", "3d". */
 declare function previewInterval(card: CardState, rating: 1 | 2 | 3 | 4): string;
 
-export { type CardState, type CharPinyin, type DictEntry, type DictTuple, type GreedyToken, HSK_COLORS, type KnownWordLevel, type KnownWordStats, MIN_EASE, type SRSResult, START_EASE, type WordCutter, type WordSegment, applyRating, applyTone, countHanzi, getAllWords, getHskLevel, getKnownWordStats, getRelatedWords, getWordSet, greedySegment, hasHanzi, invalidateCache, isDictionaryLoaded, isHanzi, isHskLoaded, knownWordLevel, loadDictionary, loadDictionaryData, loadHsk, loadHskData, lookupAll, lookupReadings, lookupWord, newCard, numberedToMarks, previewInterval, searchDictionary, segmentText, setDictionaryUrl, setHskUrl, setWordCutter, sm2, stripTones, zipPinyin };
+export { type CardState, type CharPinyin, type DictEntry, type DictTuple, type GreedyToken, HSK_COLORS, type KnownWordLevel, type KnownWordStats, MIN_EASE, type SRSResult, START_EASE, type WordCutter, type WordSegment, applyRating, applyTone, countHanzi, getAllWords, getHskLevel, getKnownWordStats, getRelatedWords, getWordSet, greedySegment, hasHanzi, invalidateCache, isDictionaryLoaded, isHanzi, isHskLoaded, knownWordLevel, loadDictionary, loadDictionaryData, loadHsk, loadHskData, lookupAll, lookupReadings, lookupWord, newCard, numberedToMarks, previewInterval, searchDictionary, searchPinyin, segmentText, setDictionaryUrl, setHskUrl, setWordCutter, sm2, stripTones, zipPinyin };

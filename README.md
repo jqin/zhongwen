@@ -25,7 +25,7 @@ Pin to a commit for reproducible builds: `github:jqin/zhongwen#<sha>`.
 | `@jqin/zhongwen` | Everything below except TTS |
 | — `hanzi` | `isHanzi` / `hasHanzi` / `countHanzi` (CJK basic + ext-A/B+ + compat) |
 | — `pinyin` | `numberedToMarks` (`ni3 hao3` → `nǐ hǎo`), `applyTone`, `stripTones`, `zipPinyin` |
-| — `dictionary` | CC-CEDICT singleton: `loadDictionary()` / `loadDictionaryData()`, `lookupWord` (polyphone-aware primary reading), `lookupReadings`, `searchDictionary` (Chinese + English), `getRelatedWords` |
+| — `dictionary` | CC-CEDICT singleton: `loadDictionary()` / `loadDictionaryData()`, `lookupWord` (polyphone-aware primary reading), `lookupReadings`, `searchDictionary` (Chinese + English), `searchPinyin` (tone marks, tone numbers or none), `getRelatedWords` |
 | — `segment` | `greedySegment` (longest-match, dependency-free), `segmentText` with an injectable `setWordCutter` (plug in jieba), `getKnownWordStats` / `knownWordLevel` |
 | — `hsk` | HSK 3.0 level index: `loadHsk()` / `loadHskData()`, `getHskLevel`, `HSK_COLORS` |
 | — `srs/sm2` | Classic SM-2 (`sm2(quality, ease, interval, reps)`) |

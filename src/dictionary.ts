@@ -1,4 +1,4 @@
-import { getHskLevel } from './hsk';
+import { getHskLevel, isHskLoaded } from './hsk';
 import { isHanzi } from './hanzi';
 
 /**
@@ -54,6 +54,10 @@ function ingest(tuples: DictTuple[]): void {
   wordSet = new Set();
   charIndex = new Map();
   charIndexBuilt = false;
+  pinyinForms = [];
+  pinyinFormsBuilt = false;
+  lowerDefinitions = [];
+  lowerDefinitionsBuilt = false;
 
   for (const entry of entries) {
     // Index by simplified
@@ -219,7 +223,7 @@ export function lookupAll(word: string): DictEntry[] {
  *  - Surname/variant/archaic penalties
  *  - Definition detail (longer definitions → better documented → more common)
  */
-function frequencyScore(entry: DictEntry): number {
+function computeFrequencyScore(entry: DictEntry): number {
   const def = entry.definition;
   const senses = def.split(/[;/]/).length;
   let score = senses * 10;
@@ -244,6 +248,49 @@ function frequencyScore(entry: DictEntry): number {
   return score;
 }
 
+// Sorts call the score O(n log n) times, and a broad query ranks tens of
+// thousands of entries (English "a" matches ~50k), so recomputing it in the
+// comparator froze search for a second. Cache it per entry instead. The score
+// includes an HSK boost, so the cache starts over if the HSK data arrives
+// after scores were taken.
+let scoreCache = new WeakMap<DictEntry, number>();
+let scoreCacheHasHsk = false;
+
+function frequencyScore(entry: DictEntry): number {
+  const hskLoaded = isHskLoaded();
+  if (hskLoaded !== scoreCacheHasHsk) {
+    scoreCache = new WeakMap();
+    scoreCacheHasHsk = hskLoaded;
+  }
+  let score = scoreCache.get(entry);
+  if (score === undefined) {
+    score = computeFrequencyScore(entry);
+    scoreCache.set(entry, score);
+  }
+  return score;
+}
+
+function byFrequency(a: DictEntry, b: DictEntry): number {
+  return frequencyScore(b) - frequencyScore(a);
+}
+
+/**
+ * Concatenate match buckets best-first, each ranked by frequency, up to
+ * `limit`. A bucket is only sorted if results are still needed from it, so a
+ * query whose exact matches already fill the page skips sorting the rest.
+ */
+function takeRanked(buckets: DictEntry[][], limit: number): DictEntry[] {
+  const results: DictEntry[] = [];
+  for (const bucket of buckets) {
+    if (results.length >= limit) break;
+    bucket.sort(byFrequency);
+    for (let i = 0; i < bucket.length && results.length < limit; i++) {
+      results.push(bucket[i]);
+    }
+  }
+  return results;
+}
+
 /**
  * Find words related to the given word by shared characters.
  * Returns words that share at least one character, sorted by relevance.
@@ -255,7 +302,7 @@ export function getRelatedWords(word: string, limit = 12): DictEntry[] {
 
   const seen = new Set<string>();
   seen.add(word); // exclude the word itself
-  const candidates: DictEntry[] = [];
+  const candidates: { entry: DictEntry; shared: number }[] = [];
 
   for (const char of word) {
     const charEntries = charIndex.get(char);
@@ -263,19 +310,17 @@ export function getRelatedWords(word: string, limit = 12): DictEntry[] {
     for (const entry of charEntries) {
       if (seen.has(entry.simplified)) continue;
       seen.add(entry.simplified);
-      candidates.push(entry);
+      // Counted once here rather than inside the sort comparator.
+      let shared = 0;
+      for (const c of entry.simplified) if (word.includes(c)) shared++;
+      candidates.push({ entry, shared });
     }
   }
 
   // Score: shared characters + frequency
-  candidates.sort((a, b) => {
-    const aShared = [...a.simplified].filter(c => word.includes(c)).length;
-    const bShared = [...b.simplified].filter(c => word.includes(c)).length;
-    if (aShared !== bShared) return bShared - aShared;
-    return frequencyScore(b) - frequencyScore(a);
-  });
+  candidates.sort((a, b) => b.shared - a.shared || byFrequency(a.entry, b.entry));
 
-  return candidates.slice(0, limit);
+  return candidates.slice(0, limit).map(c => c.entry);
 }
 
 /**
@@ -309,38 +354,159 @@ function searchChinese(query: string, limit: number): DictEntry[] {
     }
   }
 
+  return takeRanked([exact, prefix, contains], limit);
+}
+
+// ── Pinyin search ────────────────────────────────────────────────────────────
+//
+// Accepts the three ways people type pinyin: tone marks (nǐhǎo, nǐ hǎo),
+// tone numbers (ni3hao3, pin1yin1), and no tones at all (nihao, ni hao).
+// Spaces are optional and tones may be given for only some syllables
+// (ni3hao). u: and v both stand for ü, and a bare u also matches ü so that
+// "lu" finds 绿 lǜ.
+
+const TONE_MARKS: Record<string, [string, number]> = {
+  ā: ['a', 1], á: ['a', 2], ǎ: ['a', 3], à: ['a', 4],
+  ē: ['e', 1], é: ['e', 2], ě: ['e', 3], è: ['e', 4],
+  ī: ['i', 1], í: ['i', 2], ǐ: ['i', 3], ì: ['i', 4],
+  ō: ['o', 1], ó: ['o', 2], ǒ: ['o', 3], ò: ['o', 4],
+  ū: ['u', 1], ú: ['u', 2], ǔ: ['u', 3], ù: ['u', 4],
+  ǖ: ['ü', 1], ǘ: ['ü', 2], ǚ: ['ü', 3], ǜ: ['ü', 4],
+  ń: ['n', 2], ň: ['n', 3], ǹ: ['n', 4], ḿ: ['m', 2],
+};
+
+// Per entry: pinyin with tone marks and no separators ("nǐhǎo"), and with a
+// tone digit closing each syllable ("ni3hao3", neutral tone = 5). Built on
+// the first pinyin search rather than at load, like the char index.
+let pinyinForms: { marked: string; numbered: string }[] = [];
+let pinyinFormsBuilt = false;
+
+function ensurePinyinForms(): void {
+  if (pinyinFormsBuilt) return;
+  pinyinForms = entries.map(entry => {
+    const syllables = entry.pinyin.toLowerCase().normalize('NFC').split(/\s+/);
+    let marked = '';
+    let numbered = '';
+    for (const syllable of syllables) {
+      let tone = 5;
+      let plain = '';
+      for (const ch of syllable) {
+        const mark = TONE_MARKS[ch];
+        if (mark) {
+          tone = mark[1];
+          plain += mark[0];
+          marked += ch;
+        } else if (/[a-zü]/.test(ch)) {
+          plain += ch;
+          marked += ch;
+        }
+      }
+      // Skip punctuation-only "syllables" (·, commas in phrases).
+      if (plain) numbered += plain + tone;
+    }
+    return { marked, numbered };
+  });
+  pinyinFormsBuilt = true;
+}
+
+const EXACT = 2;
+const PREFIX = 1;
+const NO_MATCH = 0;
+
+function matchNumbered(query: string, target: string): number {
+  let j = 0;
+  for (let i = 0; i < query.length; i++) {
+    const q = query[i];
+    for (;;) {
+      if (j >= target.length) return NO_MATCH;
+      const t = target[j];
+      if (q === t || (q === 'u' && t === 'ü')) { j++; break; }
+      // The query left this syllable's tone out: skip over it.
+      if (t >= '0' && t <= '9') { j++; continue; }
+      return NO_MATCH;
+    }
+  }
+  return /^\d*$/.test(target.slice(j)) ? EXACT : PREFIX;
+}
+
+function matchMarked(query: string, target: string): number {
+  // Both are NFC letters only; every pinyin letter is a single UTF-16 unit.
+  if (query.length > target.length) return NO_MATCH;
+  for (let i = 0; i < query.length; i++) {
+    const q = query[i];
+    const t = target[i];
+    if (q === t) continue;
+    const [qBase, qTone] = TONE_MARKS[q] ?? [q, 0];
+    const [tBase] = TONE_MARKS[t] ?? [t, 0];
+    // An unmarked vowel in the query matches any tone; a marked one only its own.
+    if (qTone) return NO_MATCH;
+    if (qBase !== tBase && !(qBase === 'u' && tBase === 'ü')) return NO_MATCH;
+  }
+  return query.length === target.length ? EXACT : PREFIX;
+}
+
+/**
+ * Search by pinyin, in any of the forms described above. Whole-word matches
+ * come first, then words the query is the start of ("zhongg" → 中国).
+ */
+export function searchPinyin(query: string, limit = 50): DictEntry[] {
+  const raw = query.trim().toLowerCase().normalize('NFC').replace(/u:/g, 'ü').replace(/v/g, 'ü');
+  const hasMarks = [...raw].some(ch => ch in TONE_MARKS);
+  const q = hasMarks
+    ? raw.replace(/[^a-zü\u00c0-\u024f\u1e00-\u1eff]/g, '')
+    : raw.replace(/0/g, '5').replace(/[^a-zü1-5]/g, '');
+  if (!q || /^\d/.test(q)) return [];
+
+  ensurePinyinForms();
+  const exact: DictEntry[] = [];
+  const prefix: DictEntry[] = [];
+  for (let i = 0; i < entries.length; i++) {
+    const form = pinyinForms[i];
+    const result = hasMarks ? matchMarked(q, form.marked) : matchNumbered(q, form.numbered);
+    if (result === EXACT) exact.push(entries[i]);
+    else if (result === PREFIX) prefix.push(entries[i]);
+  }
+
   const sortFn = (a: DictEntry, b: DictEntry) => frequencyScore(b) - frequencyScore(a);
-
   exact.sort(sortFn);
-  prefix.sort(sortFn);
-  contains.sort(sortFn);
+  // Shorter words first among prefixes, so "zhong" offers 中国 before 中华人民共和国.
+  prefix.sort((a, b) => a.simplified.length - b.simplified.length || sortFn(a, b));
+  return [...exact, ...prefix].slice(0, limit);
+}
 
-  return [...exact, ...prefix, ...contains].slice(0, limit);
+// Lowercased definitions, built on the first English search (like the pinyin
+// forms) instead of lowercasing all 125k definitions on every search.
+let lowerDefinitions: string[] = [];
+let lowerDefinitionsBuilt = false;
+
+function ensureLowerDefinitions(): void {
+  if (lowerDefinitionsBuilt) return;
+  lowerDefinitions = entries.map(entry => entry.definition.toLowerCase());
+  lowerDefinitionsBuilt = true;
 }
 
 function searchEnglish(query: string, limit: number): DictEntry[] {
+  ensureLowerDefinitions();
   const exactMatch: DictEntry[] = [];
   const startsWith: DictEntry[] = [];
   const contains: DictEntry[] = [];
 
-  for (const entry of entries) {
-    const defLower = entry.definition.toLowerCase();
+  for (let i = 0; i < entries.length; i++) {
+    const defLower = lowerDefinitions[i];
+    // Every bucket below needs the query somewhere in the definition. Most
+    // entries fail this cheap check, so only real candidates get split.
+    if (!defLower.includes(query)) continue;
+    const entry = entries[i];
     const segments = defLower.split(/[;/]/).map(s => s.trim());
     // Exact sense match (a definition segment is exactly the query)
     if (segments.some(s => s === query)) {
       exactMatch.push(entry);
     } else if (segments.some(s => s.startsWith(query))) {
       startsWith.push(entry);
-    } else if (defLower.includes(query)) {
+    } else {
       contains.push(entry);
     }
   }
 
-  const sortFn = (a: DictEntry, b: DictEntry) => frequencyScore(b) - frequencyScore(a);
-
-  exactMatch.sort(sortFn);
-  startsWith.sort(sortFn);
-  contains.sort(sortFn);
-
-  return [...exactMatch, ...startsWith, ...contains].slice(0, limit);
+  return takeRanked([exactMatch, startsWith, contains], limit);
 }

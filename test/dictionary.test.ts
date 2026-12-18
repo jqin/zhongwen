@@ -5,6 +5,7 @@ import {
   lookupReadings,
   lookupAll,
   searchDictionary,
+  searchPinyin,
   getRelatedWords,
   isDictionaryLoaded,
   type DictTuple,
@@ -22,6 +23,7 @@ const DATA: DictTuple[] = [
   ['行', '行', 'xíng', 'to walk; to go; capable'],
   ['张', '張', 'Zhāng', 'surname Zhang'],
   ['张', '張', 'zhāng', 'to open up; classifier for flat objects'],
+  ['绿', '綠', 'lǜ', 'green'],
 ];
 
 beforeAll(() => {
@@ -73,5 +75,42 @@ describe('dictionary', () => {
   it('finds related words by shared character', () => {
     const related = getRelatedWords('行').map(e => e.simplified);
     expect(related).toContain('银行');
+  });
+});
+
+describe('searchPinyin', () => {
+  const first = (q: string) => searchPinyin(q)[0]?.simplified;
+
+  it('accepts tone marks, tone numbers or no tones, spaced or not', () => {
+    for (const q of ['nǐhǎo', 'nǐ hǎo', 'ni3hao3', 'ni3 hao3', 'nihao', 'ni hao', 'ni3hao']) {
+      expect(first(q), q).toBe('你好');
+    }
+  });
+
+  it('respects a given tone', () => {
+    expect(searchPinyin('ni2hao3').map(e => e.simplified)).not.toContain('你好');
+    expect(searchPinyin('nǐhào').map(e => e.simplified)).not.toContain('你好');
+    expect(searchPinyin('hao4').map(e => e.pinyin)).toEqual(['hào']);
+  });
+
+  it('puts whole-word matches before words the query starts', () => {
+    const results = searchPinyin('ni').map(e => e.simplified);
+    expect(results[0]).toBe('你');
+    expect(results).toContain('你好');
+  });
+
+  it('finds words from the start of their pinyin', () => {
+    expect(first('yinh')).toBe('银行');
+  });
+
+  it('reads v, u: and a bare u as ü', () => {
+    for (const q of ['lv4', 'lu:4', 'lu4', 'lü', 'lu']) {
+      expect(first(q), q).toBe('绿');
+    }
+  });
+
+  it('ignores queries that are not pinyin', () => {
+    expect(searchPinyin('')).toEqual([]);
+    expect(searchPinyin('3')).toEqual([]);
   });
 });

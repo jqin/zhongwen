@@ -49,6 +49,7 @@ __export(src_exports, {
   numberedToMarks: () => numberedToMarks,
   previewInterval: () => previewInterval,
   searchDictionary: () => searchDictionary,
+  searchPinyin: () => searchPinyin,
   segmentText: () => segmentText,
   setDictionaryUrl: () => setDictionaryUrl,
   setHskUrl: () => setHskUrl,
@@ -189,6 +190,10 @@ function ingest(tuples) {
   wordSet = /* @__PURE__ */ new Set();
   charIndex = /* @__PURE__ */ new Map();
   charIndexBuilt = false;
+  pinyinForms = [];
+  pinyinFormsBuilt = false;
+  lowerDefinitions = [];
+  lowerDefinitionsBuilt = false;
   for (const entry of entries) {
     const existing = lookupMap.get(entry.simplified);
     if (existing) {
@@ -297,7 +302,7 @@ function lookupReadings(word) {
 function lookupAll(word) {
   return lookupMap.get(word) || [];
 }
-function frequencyScore(entry) {
+function computeFrequencyScore(entry) {
   const def = entry.definition;
   const senses = def.split(/[;/]/).length;
   let score = senses * 10;
@@ -312,6 +317,35 @@ function frequencyScore(entry) {
   if (def.startsWith("see ") && senses === 1) score -= 30;
   return score;
 }
+var scoreCache = /* @__PURE__ */ new WeakMap();
+var scoreCacheHasHsk = false;
+function frequencyScore(entry) {
+  const hskLoaded = isHskLoaded();
+  if (hskLoaded !== scoreCacheHasHsk) {
+    scoreCache = /* @__PURE__ */ new WeakMap();
+    scoreCacheHasHsk = hskLoaded;
+  }
+  let score = scoreCache.get(entry);
+  if (score === void 0) {
+    score = computeFrequencyScore(entry);
+    scoreCache.set(entry, score);
+  }
+  return score;
+}
+function byFrequency(a, b) {
+  return frequencyScore(b) - frequencyScore(a);
+}
+function takeRanked(buckets, limit) {
+  const results = [];
+  for (const bucket of buckets) {
+    if (results.length >= limit) break;
+    bucket.sort(byFrequency);
+    for (let i = 0; i < bucket.length && results.length < limit; i++) {
+      results.push(bucket[i]);
+    }
+  }
+  return results;
+}
 function getRelatedWords(word, limit = 12) {
   if (!word || word.length < 1) return [];
   ensureCharIndex();
@@ -324,16 +358,13 @@ function getRelatedWords(word, limit = 12) {
     for (const entry of charEntries) {
       if (seen.has(entry.simplified)) continue;
       seen.add(entry.simplified);
-      candidates.push(entry);
+      let shared = 0;
+      for (const c of entry.simplified) if (word.includes(c)) shared++;
+      candidates.push({ entry, shared });
     }
   }
-  candidates.sort((a, b) => {
-    const aShared = [...a.simplified].filter((c) => word.includes(c)).length;
-    const bShared = [...b.simplified].filter((c) => word.includes(c)).length;
-    if (aShared !== bShared) return bShared - aShared;
-    return frequencyScore(b) - frequencyScore(a);
-  });
-  return candidates.slice(0, limit);
+  candidates.sort((a, b) => b.shared - a.shared || byFrequency(a.entry, b.entry));
+  return candidates.slice(0, limit).map((c) => c.entry);
 }
 function searchDictionary(query, limit = 50) {
   if (!query.trim()) return [];
@@ -358,32 +389,147 @@ function searchChinese(query, limit) {
       contains.push(entry);
     }
   }
+  return takeRanked([exact, prefix, contains], limit);
+}
+var TONE_MARKS2 = {
+  \u0101: ["a", 1],
+  \u00E1: ["a", 2],
+  \u01CE: ["a", 3],
+  \u00E0: ["a", 4],
+  \u0113: ["e", 1],
+  \u00E9: ["e", 2],
+  \u011B: ["e", 3],
+  \u00E8: ["e", 4],
+  \u012B: ["i", 1],
+  \u00ED: ["i", 2],
+  \u01D0: ["i", 3],
+  \u00EC: ["i", 4],
+  \u014D: ["o", 1],
+  \u00F3: ["o", 2],
+  \u01D2: ["o", 3],
+  \u00F2: ["o", 4],
+  \u016B: ["u", 1],
+  \u00FA: ["u", 2],
+  \u01D4: ["u", 3],
+  \u00F9: ["u", 4],
+  \u01D6: ["\xFC", 1],
+  \u01D8: ["\xFC", 2],
+  \u01DA: ["\xFC", 3],
+  \u01DC: ["\xFC", 4],
+  \u0144: ["n", 2],
+  \u0148: ["n", 3],
+  \u01F9: ["n", 4],
+  \u1E3F: ["m", 2]
+};
+var pinyinForms = [];
+var pinyinFormsBuilt = false;
+function ensurePinyinForms() {
+  if (pinyinFormsBuilt) return;
+  pinyinForms = entries.map((entry) => {
+    const syllables = entry.pinyin.toLowerCase().normalize("NFC").split(/\s+/);
+    let marked = "";
+    let numbered = "";
+    for (const syllable of syllables) {
+      let tone = 5;
+      let plain = "";
+      for (const ch of syllable) {
+        const mark = TONE_MARKS2[ch];
+        if (mark) {
+          tone = mark[1];
+          plain += mark[0];
+          marked += ch;
+        } else if (/[a-zü]/.test(ch)) {
+          plain += ch;
+          marked += ch;
+        }
+      }
+      if (plain) numbered += plain + tone;
+    }
+    return { marked, numbered };
+  });
+  pinyinFormsBuilt = true;
+}
+var EXACT = 2;
+var PREFIX = 1;
+var NO_MATCH = 0;
+function matchNumbered(query, target) {
+  let j = 0;
+  for (let i = 0; i < query.length; i++) {
+    const q = query[i];
+    for (; ; ) {
+      if (j >= target.length) return NO_MATCH;
+      const t = target[j];
+      if (q === t || q === "u" && t === "\xFC") {
+        j++;
+        break;
+      }
+      if (t >= "0" && t <= "9") {
+        j++;
+        continue;
+      }
+      return NO_MATCH;
+    }
+  }
+  return /^\d*$/.test(target.slice(j)) ? EXACT : PREFIX;
+}
+function matchMarked(query, target) {
+  if (query.length > target.length) return NO_MATCH;
+  for (let i = 0; i < query.length; i++) {
+    const q = query[i];
+    const t = target[i];
+    if (q === t) continue;
+    const [qBase, qTone] = TONE_MARKS2[q] ?? [q, 0];
+    const [tBase] = TONE_MARKS2[t] ?? [t, 0];
+    if (qTone) return NO_MATCH;
+    if (qBase !== tBase && !(qBase === "u" && tBase === "\xFC")) return NO_MATCH;
+  }
+  return query.length === target.length ? EXACT : PREFIX;
+}
+function searchPinyin(query, limit = 50) {
+  const raw = query.trim().toLowerCase().normalize("NFC").replace(/u:/g, "\xFC").replace(/v/g, "\xFC");
+  const hasMarks = [...raw].some((ch) => ch in TONE_MARKS2);
+  const q = hasMarks ? raw.replace(/[^a-zü\u00c0-\u024f\u1e00-\u1eff]/g, "") : raw.replace(/0/g, "5").replace(/[^a-zü1-5]/g, "");
+  if (!q || /^\d/.test(q)) return [];
+  ensurePinyinForms();
+  const exact = [];
+  const prefix = [];
+  for (let i = 0; i < entries.length; i++) {
+    const form = pinyinForms[i];
+    const result = hasMarks ? matchMarked(q, form.marked) : matchNumbered(q, form.numbered);
+    if (result === EXACT) exact.push(entries[i]);
+    else if (result === PREFIX) prefix.push(entries[i]);
+  }
   const sortFn = (a, b) => frequencyScore(b) - frequencyScore(a);
   exact.sort(sortFn);
-  prefix.sort(sortFn);
-  contains.sort(sortFn);
-  return [...exact, ...prefix, ...contains].slice(0, limit);
+  prefix.sort((a, b) => a.simplified.length - b.simplified.length || sortFn(a, b));
+  return [...exact, ...prefix].slice(0, limit);
+}
+var lowerDefinitions = [];
+var lowerDefinitionsBuilt = false;
+function ensureLowerDefinitions() {
+  if (lowerDefinitionsBuilt) return;
+  lowerDefinitions = entries.map((entry) => entry.definition.toLowerCase());
+  lowerDefinitionsBuilt = true;
 }
 function searchEnglish(query, limit) {
+  ensureLowerDefinitions();
   const exactMatch = [];
   const startsWith = [];
   const contains = [];
-  for (const entry of entries) {
-    const defLower = entry.definition.toLowerCase();
+  for (let i = 0; i < entries.length; i++) {
+    const defLower = lowerDefinitions[i];
+    if (!defLower.includes(query)) continue;
+    const entry = entries[i];
     const segments = defLower.split(/[;/]/).map((s) => s.trim());
     if (segments.some((s) => s === query)) {
       exactMatch.push(entry);
     } else if (segments.some((s) => s.startsWith(query))) {
       startsWith.push(entry);
-    } else if (defLower.includes(query)) {
+    } else {
       contains.push(entry);
     }
   }
-  const sortFn = (a, b) => frequencyScore(b) - frequencyScore(a);
-  exactMatch.sort(sortFn);
-  startsWith.sort(sortFn);
-  contains.sort(sortFn);
-  return [...exactMatch, ...startsWith, ...contains].slice(0, limit);
+  return takeRanked([exactMatch, startsWith, contains], limit);
 }
 
 // src/segment.ts
@@ -646,6 +792,7 @@ function previewInterval(card, rating) {
   numberedToMarks,
   previewInterval,
   searchDictionary,
+  searchPinyin,
   segmentText,
   setDictionaryUrl,
   setHskUrl,
