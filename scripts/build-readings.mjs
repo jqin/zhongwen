@@ -48,6 +48,12 @@ const CHAR_OVERRIDES = {
   妳: 'nǐ', //  you (Taiwan, to a woman), not nǎi "breast"
   弹: 'tán', 彈: 'tán', // to play (an instrument), not dàn "bullet"
   晃: 'huàng', // to sway
+  // A simplified character standing for two traditional ones: Unihan cites
+  // the reading that lives in compounds, which have entries of their own.
+  脏: 'zāng', // dirty (髒); zàng "organ" (臟) is in 心脏, 内脏
+  划: 'huá', 劃: 'huá', // to scratch, to row; huà is in 计划, 规划
+  尽: 'jìn', // to use up (盡); jǐn (儘) is in 尽管, 尽量
+  藉: 'jiè', // by means of (藉著); jí is in 狼藉
   漂: 'piāo', // to float
   泊: 'bó', // to moor
   削: 'xiāo', // to peel

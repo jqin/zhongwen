@@ -49,6 +49,8 @@ const DATA: DictTuple[] = [
   ['笑', '笑', 'xiào', 'to laugh; to smile'],
   ['心', '心', 'xīn', 'heart; mind'],
   ['的', '的', 'de', 'of; ~\'s (possessive particle)'],
+  ['脏', '臟', 'zàng', 'viscera; (anatomy) organ'],
+  ['脏', '髒', 'zāng', 'dirty; filthy; to get (sth) dirty'],
 ];
 
 beforeAll(() => {
@@ -65,6 +67,10 @@ describe('readings', () => {
     expect(lookupWord('为')!.pinyin).toBe('wèi');
     expect(lookupWord('為')!.pinyin).toBe('wèi');
     expect(lookupWord('么')!.pinyin).toBe('me');
+  });
+
+  it('reads a merged simplified character by its standalone sense', () => {
+    expect(lookupWord('脏')!.pinyin).toBe('zāng');
   });
 
   it('gives words their everyday reading', () => {
