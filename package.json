@@ -36,6 +36,7 @@
   },
   "scripts": {
     "build": "tsup",
+    "build:readings": "node scripts/build-readings.mjs",
     "test": "vitest run",
     "typecheck": "tsc --noEmit"
   },

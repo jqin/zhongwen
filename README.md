@@ -23,10 +23,10 @@ Pin to a commit for reproducible builds: `github:jqin/zhongwen#<sha>`.
 | Import | What's there |
 |---|---|
 | `@jqin/zhongwen` | Everything below except TTS |
-| — `hanzi` | `isHanzi` / `hasHanzi` / `countHanzi` (CJK basic + ext-A/B+ + compat) |
+| — `hanzi` | `isHanzi` / `hasHanzi` / `countHanzi` (CJK basic + ext-A/B+ + compat), `normalizeHanzi` (look-alike code points such as Kangxi radicals ⼼ → 心) |
 | — `pinyin` | `numberedToMarks` (`ni3 hao3` → `nǐ hǎo`), `applyTone`, `stripTones`, `zipPinyin` |
-| — `dictionary` | CC-CEDICT singleton: `loadDictionary()` / `loadDictionaryData()`, `lookupWord` (polyphone-aware primary reading), `lookupReadings`, `searchDictionary` (Chinese + English), `searchPinyin` (tone marks, tone numbers or none), `getRelatedWords` |
-| — `segment` | `greedySegment` (longest-match, dependency-free), `segmentText` with an injectable `setWordCutter` (plug in jieba), `getKnownWordStats` / `knownWordLevel` |
+| — `dictionary` | CC-CEDICT singleton: `loadDictionary()` / `loadDictionaryData()`, `lookupWord` / `lookupReadings` (customary reading first; see [Readings](#readings)), `textScript` / `isTraditionalText` / `toSimplified`, `searchDictionary` (Chinese + English), `searchPinyin` (tone marks, tone numbers or none), `getRelatedWords` |
+| — `segment` | `greedySegment` (longest-match, dependency-free), `segmentText` with an injectable `setWordCutter` (plug in jieba; traditional text is handed to it in simplified), `getKnownWordStats` / `knownWordLevel` |
 | — `hsk` | HSK 3.0 level index: `loadHsk()` / `loadHskData()`, `getHskLevel`, `HSK_COLORS` |
 | — `srs/sm2` | Classic SM-2 (`sm2(quality, ease, interval, reps)`) |
 | — `srs/anki` | Anki-style scheduler with learning steps (`newCard`, `applyRating`, `previewInterval`) |
@@ -45,6 +45,36 @@ npx zhongwen-build-hsk    public/hsk.json      # HSK 3.0 → { word: level }
 
 Load with `setDictionaryUrl('/cedict.json'); await loadDictionary()` (fetch),
 or `loadDictionaryData(tuples)` / `loadHskData(map)` for bundled data.
+
+## Readings
+
+CC-CEDICT lists a word's readings in no particular order. `lookupWord` puts
+the one most likely meant in running text first:
+
+- **Characters and words** take the reading in `src/readings-data.ts`:
+  Unihan's most customary reading for each polyphonic character (什 shén,
+  為 wèi, 雨 yǔ), corrected where a character standing alone is mostly a
+  particle or another everyday sense (得 de, 长 cháng, 著 zhe), plus a
+  reviewed list of words whose dictionary order put a rare sense first
+  (好吃 hǎo chī, 告诉 gào su, 妻子 qī zi). Everything else falls back to
+  scoring the entries (surnames and variants last, then the fuller definition).
+- **Traditional text** (`{ traditional: true }`, the default unless the word
+  is clearly simplified) only considers what a character stands for there:
+  乾 is 干 gān "dry", not qián.
+- **`segmentText`** also reads a few characters from their neighbours:
+  一只 zhī, 几行 háng, 一觉 jiào, 千载 zǎi, 还钱 huán, 重来 chóng. It cuts
+  traditional text through its simplified form, cuts tokens the cutter gives
+  that aren't words again against the dictionary instead of into single
+  characters, and looks up mixed-script words (執着) in simplified.
+
+Rebuild the table after changing `scripts/build-readings.mjs` or updating
+CC-CEDICT (needs `unzip`):
+
+```bash
+node bin/build-cedict.mjs /tmp/cedict.json
+pnpm build:readings /tmp/cedict.json
+pnpm build
+```
 
 ## Developing
 
@@ -66,4 +96,6 @@ pnpm build && git add -A && git commit
 
 MIT. Dictionary data built by the scripts comes from
 [CC-CEDICT](https://cc-cedict.org/) (CC BY-SA 4.0) and the
-[HSK 3.0 word list](https://github.com/andycburke/HSK-3.0-Word-List).
+[HSK 3.0 word list](https://github.com/andycburke/HSK-3.0-Word-List); the
+character readings in `src/readings-data.ts` from the
+[Unicode Han Database](https://www.unicode.org/reports/tr38/) (Unicode License).

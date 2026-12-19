@@ -1,5 +1,6 @@
 import { getHskLevel, isHskLoaded } from './hsk';
 import { isHanzi } from './hanzi';
+import { READINGS } from './readings-data';
 
 /**
  * CC-CEDICT dictionary: loading, primary-reading selection, search, and
@@ -58,6 +59,7 @@ function ingest(tuples: DictTuple[]): void {
   pinyinFormsBuilt = false;
   lowerDefinitions = [];
   lowerDefinitionsBuilt = false;
+  scriptTables = null;
 
   for (const entry of entries) {
     // Index by simplified
@@ -129,31 +131,97 @@ export function getAllWords(): Set<string> {
   return wordSet;
 }
 
-// Polyphonic characters (多音字) whose standalone reading in running text is
-// almost always the function-word one. Segmenters resolve most polyphony by
-// producing multi-character words (行为 xíngwéi vs 银行 yínháng), but these
-// particles surface as single-character tokens where "longest definition"
-// picks the wrong entry (e.g. 了 liǎo "to finish" over the aspect particle
-// le). Genuinely ambiguous standalone characters (地 dì/de) are deliberately
-// not listed — for those the UI shows all readings instead of guessing.
-const PREFERRED_READINGS: Record<string, string> = {
-  了: 'le',
-  的: 'de',
-  得: 'de',
-  着: 'zhe',
-  吗: 'ma',
-  吧: 'ba',
-  呢: 'ne',
-  啊: 'a',
-};
+// ── Scripts ──────────────────────────────────────────────────────────────────
+//
+// Traditional and simplified text need telling apart: a character can be a
+// word of its own in one script and another word's form in the other (著 is
+// zhù "to write" in simplified text and the particle 着 zhe in traditional;
+// 乾 is qián in simplified, 干 gān "dry" in traditional). The tables come
+// from the dictionary's own simplified/traditional pairs.
 
-// Rank a dictionary entry as the "primary" reading of its word: prefer the
-// known function-word reading, penalize proper nouns (capitalized pinyin),
-// surnames, and variant cross-references, and break ties toward the richer
-// definition.
-function entryScore(entry: DictEntry, preferredReading?: string): number {
+interface ScriptTables {
+  /** Traditional character → the simplified one it most often stands for (著 → 着, 麽 → 么). */
+  toSimplified: Map<string, string>;
+  /** Characters only ever written in traditional text (為, 麼). */
+  traditionalOnly: Set<string>;
+  /** Characters only ever written in simplified text (为, 么). */
+  simplifiedOnly: Set<string>;
+}
+
+let scriptTables: ScriptTables | null = null;
+
+function getScriptTables(): ScriptTables {
+  if (scriptTables) return scriptTables;
+  const counts = new Map<string, Map<string, number>>();
+  const asSimplified = new Set<string>();
+  const asTraditional = new Set<string>();
+  const sameForm = new Set<string>();
+  for (const e of entries) {
+    const s = Array.from(e.simplified);
+    const t = Array.from(e.traditional);
+    if (s.length !== 1 || t.length !== 1) continue;
+    if (e.simplified === e.traditional) {
+      sameForm.add(e.simplified);
+      continue;
+    }
+    asSimplified.add(e.simplified);
+    asTraditional.add(e.traditional);
+    const forms = counts.get(e.traditional) ?? new Map<string, number>();
+    forms.set(e.simplified, (forms.get(e.simplified) ?? 0) + 1);
+    counts.set(e.traditional, forms);
+  }
+  const toSimplified = new Map<string, string>();
+  for (const [char, forms] of counts) {
+    toSimplified.set(char, [...forms].sort((a, b) => b[1] - a[1])[0][0]);
+  }
+  scriptTables = {
+    toSimplified,
+    traditionalOnly: new Set([...asTraditional].filter(c => !asSimplified.has(c) && !sameForm.has(c))),
+    simplifiedOnly: new Set([...asSimplified].filter(c => !asTraditional.has(c) && !sameForm.has(c))),
+  };
+  return scriptTables;
+}
+
+export type Script = 'traditional' | 'simplified' | 'unknown';
+
+/**
+ * Which script a text is in, by whether more of its characters are only
+ * ever traditional or only ever simplified. A short line can hold neither
+ * (握著你的手): 'unknown'.
+ */
+export function textScript(text: string): Script {
+  const { traditionalOnly, simplifiedOnly } = getScriptTables();
   let score = 0;
-  if (preferredReading && entry.pinyin.toLowerCase() === preferredReading) score += 20;
+  for (const c of text) {
+    if (traditionalOnly.has(c)) score++;
+    else if (simplifiedOnly.has(c)) score--;
+  }
+  return score > 0 ? 'traditional' : score < 0 ? 'simplified' : 'unknown';
+}
+
+export function isTraditionalText(text: string): boolean {
+  return textScript(text) === 'traditional';
+}
+
+/**
+ * Traditional text in simplified characters, one for one, so it keeps its
+ * length: 為什麼 → 为什么. For finding words and readings, not for display:
+ * a character with two simplified forms (乾 is 干 and 乾) takes its usual one.
+ */
+export function toSimplified(text: string): string {
+  const { toSimplified: map } = getScriptTables();
+  let out = '';
+  for (const c of text) out += map.get(c) ?? c;
+  return out;
+}
+
+// ── Readings ─────────────────────────────────────────────────────────────────
+
+// Rank a dictionary entry as a reading of its word when READINGS has no
+// say: penalize proper nouns (capitalized pinyin), surnames and variant
+// cross-references, and break ties toward the richer definition.
+function entryScore(entry: DictEntry): number {
+  let score = 0;
   const plainPinyin = entry.pinyin.normalize('NFD').replace(/[\u0300-\u036f]/g, '');
   if (/^[A-Z]/.test(plainPinyin)) score -= 8;
   if (entry.definition.startsWith('surname ')) score -= 10;
@@ -163,49 +231,70 @@ function entryScore(entry: DictEntry, preferredReading?: string): number {
   return score;
 }
 
-/**
- * Look up a word's primary entry — the reading most likely intended in
- * running text (see entryScore). For polyphonic words the other readings are
- * available via lookupReadings().
- */
-export function lookupWord(word: string): DictEntry | null {
-  const results = lookupMap.get(word);
-  if (!results || results.length === 0) return null;
-
-  const preferred = PREFERRED_READINGS[word];
-  let best = results[0];
-  let bestScore = -Infinity;
-  for (const entry of results) {
-    const score = entryScore(entry, preferred);
-    if (score > bestScore) {
-      bestScore = score;
-      best = entry;
-    }
-  }
-  return best;
-}
-
-/**
- * All distinct pronunciations of a word, best-ranked first, one entry per
- * reading. Tone differences count as distinct readings (好 hǎo/hào); case
- * does not (张 zhāng/Zhāng collapse to one).
- */
-export function lookupReadings(word: string): DictEntry[] {
+/** One entry per distinct reading, by entryScore. Tone counts, case does not. */
+function scoredReadings(word: string): DictEntry[] {
   const results = lookupMap.get(word);
   if (!results || results.length === 0) return [];
-
-  const preferred = PREFERRED_READINGS[word];
   const byReading = new Map<string, DictEntry>();
   for (const entry of results) {
     const key = entry.pinyin.toLowerCase();
     const existing = byReading.get(key);
-    if (!existing || entryScore(entry, preferred) > entryScore(existing, preferred)) {
-      byReading.set(key, entry);
+    if (!existing || entryScore(entry) > entryScore(existing)) byReading.set(key, entry);
+  }
+  return [...byReading.values()].sort((a, b) => entryScore(b) - entryScore(a));
+}
+
+export interface ReadingContext {
+  /**
+   * The word may be from traditional text (it isn't known to be simplified):
+   * 著 alone is then the particle 着 (zhe), not zhù, and 乾 is 干 "dry" (gān).
+   * Defaults to the word's own script, by textScript.
+   */
+  traditional?: boolean;
+  /** A reading the surrounding words call for (只 after a number is zhī), used if the word has it. */
+  prefer?: string;
+}
+
+/**
+ * A word's readings, the one to show first: the context's preference, else
+ * the customary one from READINGS (什 shén, 為 wèi, 好吃 hǎo chī), else the
+ * best by entryScore. In traditional text only the readings of what a
+ * character stands for there are candidates.
+ */
+function rankReadings(word: string, context?: ReadingContext): DictEntry[] {
+  const readings = scoredReadings(word);
+  if (readings.length < 2) return readings;
+  const traditional = context?.traditional ?? textScript(word) !== 'simplified';
+  const simplified = traditional ? toSimplified(word) : word;
+  const narrowed = traditional ? readings.filter(e => e.simplified === simplified) : [];
+  const candidates = narrowed.length ? narrowed : readings;
+  let pick = candidates[0];
+  for (const reading of [context?.prefer, READINGS[word], READINGS[simplified]]) {
+    const hit = reading ? candidates.find(e => e.pinyin.toLowerCase() === reading) : undefined;
+    if (hit) {
+      pick = hit;
+      break;
     }
   }
-  return [...byReading.values()].sort(
-    (a, b) => entryScore(b, preferred) - entryScore(a, preferred),
-  );
+  return [pick, ...readings.filter(e => e !== pick)];
+}
+
+/**
+ * Look up a word's primary entry: the reading most likely meant in running
+ * text. For polyphonic words the other readings are available via
+ * lookupReadings(); `context` says what the surrounding text implies.
+ */
+export function lookupWord(word: string, context?: ReadingContext): DictEntry | null {
+  return rankReadings(word, context)[0] ?? null;
+}
+
+/**
+ * All distinct pronunciations of a word, lookupWord's first, one entry per
+ * reading. Tone differences count as distinct readings (好 hǎo/hào); case
+ * does not (张 zhāng/Zhāng collapse to one).
+ */
+export function lookupReadings(word: string, context?: ReadingContext): DictEntry[] {
+  return rankReadings(word, context);
 }
 
 /**

@@ -9,6 +9,14 @@ declare function isHanzi(char: string): boolean;
 declare function hasHanzi(text: string): boolean;
 /** Number of Han characters in a string (code-point aware). */
 declare function countHanzi(text: string): number;
+/**
+ * The character a look-alike code point stands for: Kangxi radicals and
+ * compatibility ideographs by their Unicode decomposition (⼀ → 一, ⼼ → 心),
+ * radical-supplement forms by look (⻓ → 长). Anything else comes back as it is.
+ */
+declare function normalizeHanziChar(char: string): string;
+/** normalizeHanziChar over a string; same length in code points. */
+declare function normalizeHanzi(text: string): string;
 
 /**
  * Apply a tone (1–5) to a bare syllable, placing the mark per standard rules:
@@ -56,18 +64,42 @@ declare function setDictionaryUrl(url: string): void;
 declare function loadDictionaryData(tuples: DictTuple[]): void;
 declare function loadDictionary(): Promise<void>;
 declare function getAllWords(): Set<string>;
+type Script = 'traditional' | 'simplified' | 'unknown';
 /**
- * Look up a word's primary entry — the reading most likely intended in
- * running text (see entryScore). For polyphonic words the other readings are
- * available via lookupReadings().
+ * Which script a text is in, by whether more of its characters are only
+ * ever traditional or only ever simplified. A short line can hold neither
+ * (握著你的手): 'unknown'.
  */
-declare function lookupWord(word: string): DictEntry | null;
+declare function textScript(text: string): Script;
+declare function isTraditionalText(text: string): boolean;
 /**
- * All distinct pronunciations of a word, best-ranked first, one entry per
+ * Traditional text in simplified characters, one for one, so it keeps its
+ * length: 為什麼 → 为什么. For finding words and readings, not for display:
+ * a character with two simplified forms (乾 is 干 and 乾) takes its usual one.
+ */
+declare function toSimplified(text: string): string;
+interface ReadingContext {
+    /**
+     * The word may be from traditional text (it isn't known to be simplified):
+     * 著 alone is then the particle 着 (zhe), not zhù, and 乾 is 干 "dry" (gān).
+     * Defaults to the word's own script, by textScript.
+     */
+    traditional?: boolean;
+    /** A reading the surrounding words call for (只 after a number is zhī), used if the word has it. */
+    prefer?: string;
+}
+/**
+ * Look up a word's primary entry: the reading most likely meant in running
+ * text. For polyphonic words the other readings are available via
+ * lookupReadings(); `context` says what the surrounding text implies.
+ */
+declare function lookupWord(word: string, context?: ReadingContext): DictEntry | null;
+/**
+ * All distinct pronunciations of a word, lookupWord's first, one entry per
  * reading. Tone differences count as distinct readings (好 hǎo/hào); case
  * does not (张 zhāng/Zhāng collapse to one).
  */
-declare function lookupReadings(word: string): DictEntry[];
+declare function lookupReadings(word: string, context?: ReadingContext): DictEntry[];
 /**
  * Look up all entries for a word.
  */
@@ -137,6 +169,7 @@ type WordCutter = (text: string) => string[];
  * loaded CEDICT dictionary is used.
  */
 declare function setWordCutter(cutter: WordCutter | null): void;
+/** A text's words with their readings and definitions. */
 declare function segmentText(text: string): WordSegment[];
 /**
  * Difficulty band for a text, from the reader's side:
@@ -204,4 +237,4 @@ declare function applyRating(card: CardState, rating: 1 | 2 | 3 | 4, now?: numbe
 /** Human label for the interval a rating would produce, e.g. "10m", "3d". */
 declare function previewInterval(card: CardState, rating: 1 | 2 | 3 | 4): string;
 
-export { type CardState, type CharPinyin, type DictEntry, type DictTuple, type GreedyToken, HSK_COLORS, type KnownWordLevel, type KnownWordStats, MIN_EASE, type SRSResult, START_EASE, type WordCutter, type WordSegment, applyRating, applyTone, countHanzi, getAllWords, getHskLevel, getKnownWordStats, getRelatedWords, getWordSet, greedySegment, hasHanzi, invalidateCache, isDictionaryLoaded, isHanzi, isHskLoaded, knownWordLevel, loadDictionary, loadDictionaryData, loadHsk, loadHskData, lookupAll, lookupReadings, lookupWord, newCard, numberedToMarks, previewInterval, searchDictionary, searchPinyin, segmentText, setDictionaryUrl, setHskUrl, setWordCutter, sm2, stripTones, zipPinyin };
+export { type CardState, type CharPinyin, type DictEntry, type DictTuple, type GreedyToken, HSK_COLORS, type KnownWordLevel, type KnownWordStats, MIN_EASE, type ReadingContext, type SRSResult, START_EASE, type Script, type WordCutter, type WordSegment, applyRating, applyTone, countHanzi, getAllWords, getHskLevel, getKnownWordStats, getRelatedWords, getWordSet, greedySegment, hasHanzi, invalidateCache, isDictionaryLoaded, isHanzi, isHskLoaded, isTraditionalText, knownWordLevel, loadDictionary, loadDictionaryData, loadHsk, loadHskData, lookupAll, lookupReadings, lookupWord, newCard, normalizeHanzi, normalizeHanziChar, numberedToMarks, previewInterval, searchDictionary, searchPinyin, segmentText, setDictionaryUrl, setHskUrl, setWordCutter, sm2, stripTones, textScript, toSimplified, zipPinyin };
